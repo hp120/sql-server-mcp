@@ -1,13 +1,44 @@
 import asyncio
+import json
 import logging
 
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
+from mcp.types import TextContent, Tool
 
-from sql_server_mcp import __version__
+from sql_server_mcp import __version__, db
 
 log = logging.getLogger("sql-server-mcp")
 server = Server("sql-server-mcp")
+
+
+@server.list_tools()
+async def list_tools() -> list[Tool]:
+    return [
+        Tool(
+            name="read_query",
+            description="Run a SELECT query and return the rows as JSON.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "sql": {"type": "string", "description": "T-SQL SELECT statement"},
+                },
+                "required": ["sql"],
+            },
+        ),
+    ]
+
+
+def _text(payload: object) -> list[TextContent]:
+    return [TextContent(type="text", text=json.dumps(payload, indent=2, default=str))]
+
+
+@server.call_tool()
+async def call_tool(name: str, arguments: dict) -> list[TextContent]:
+    if name == "read_query":
+        return _text(db.execute_query(arguments["sql"]))
+
+    raise ValueError(f"unknown tool: {name}")
 
 
 async def _run() -> None:
