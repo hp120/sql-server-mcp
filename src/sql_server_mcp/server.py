@@ -26,6 +26,22 @@ async def list_tools() -> list[Tool]:
                 "required": ["sql"],
             },
         ),
+        Tool(
+            name="list_tables",
+            description="List tables and views in the current database.",
+            inputSchema={"type": "object", "properties": {}},
+        ),
+        Tool(
+            name="describe_table",
+            description="List columns, types and keys for a table or view (schema.table or table).",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "table_name": {"type": "string"},
+                },
+                "required": ["table_name"],
+            },
+        ),
     ]
 
 
@@ -37,6 +53,16 @@ def _text(payload: object) -> list[TextContent]:
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     if name == "read_query":
         return _text(db.execute_query(arguments["sql"]))
+
+    if name == "list_tables":
+        return _text(db.list_tables())
+
+    if name == "describe_table":
+        table = arguments["table_name"]
+        columns = db.describe_table(table)
+        if not columns:
+            return _text({"error": f"table not found: {table}"})
+        return _text({"table": table, "columns": columns})
 
     raise ValueError(f"unknown tool: {name}")
 

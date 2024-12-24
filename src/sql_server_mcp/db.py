@@ -55,3 +55,68 @@ def execute_query(sql: str) -> dict:
         }
     finally:
         conn.close()
+
+
+def split_table_name(name: str) -> tuple[str, str]:
+    name = name.strip().replace("[", "").replace("]", "")
+    if "." in name:
+        schema, table = name.split(".", 1)
+        return schema.strip(), table.strip()
+    return "dbo", name
+
+
+def list_tables() -> list[dict]:
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE "
+            "FROM INFORMATION_SCHEMA.TABLES "
+            "WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW') "
+            "ORDER BY TABLE_SCHEMA, TABLE_NAME"
+        )
+        return [
+            {"schema": schema, "table": table, "type": kind}
+            for schema, table, kind in cur.fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def describe_table(name: str) -> list[dict]:
+    schema, table = split_table_name(name)
+    sql = """
+        SELECT c.COLUMN_NAME, c.DATA_TYPE, c.CHARACTER_MAXIMUM_LENGTH,
+               c.IS_NULLABLE, c.COLUMN_DEFAULT,
+               CASE WHEN pk.COLUMN_NAME IS NULL THEN 0 ELSE 1 END
+        FROM INFORMATION_SCHEMA.COLUMNS c
+        LEFT JOIN (
+            SELECT kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.COLUMN_NAME
+            FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+            JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+              ON kcu.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+             AND kcu.TABLE_SCHEMA = tc.TABLE_SCHEMA
+            WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
+        ) pk ON pk.TABLE_SCHEMA = c.TABLE_SCHEMA
+            AND pk.TABLE_NAME = c.TABLE_NAME
+            AND pk.COLUMN_NAME = c.COLUMN_NAME
+        WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?
+        ORDER BY c.ORDINAL_POSITION
+    """
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(sql, schema, table)
+        return [
+            {
+                "name": row[0],
+                "data_type": row[1],
+                "max_length": row[2],
+                "nullable": row[3] == "YES",
+                "default": row[4],
+                "primary_key": bool(row[5]),
+            }
+            for row in cur.fetchall()
+        ]
+    finally:
+        conn.close()
