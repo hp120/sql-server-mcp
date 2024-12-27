@@ -39,18 +39,22 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
-def execute_query(sql: str) -> dict:
+def execute_query(sql: str, limit: int = MAX_ROWS, timeout: int = QUERY_TIMEOUT) -> dict:
     conn = connect()
     try:
+        conn.timeout = timeout
         cur = conn.cursor()
         started = time.perf_counter()
         cur.execute(sql)
         columns = [col[0] for col in cur.description] if cur.description else []
-        rows = cur.fetchall()
+        rows = cur.fetchmany(limit + 1)
+        truncated = len(rows) > limit
+        rows = rows[:limit]
         return {
             "columns": columns,
             "rows": [[_jsonable(v) for v in row] for row in rows],
             "row_count": len(rows),
+            "truncated": truncated,
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
         }
     finally:

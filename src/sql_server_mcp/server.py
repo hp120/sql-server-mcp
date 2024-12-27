@@ -6,10 +6,12 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
-from sql_server_mcp import __version__, db
+from sql_server_mcp import __version__, db, guard
+from sql_server_mcp.guard import QueryNotReadOnlyError
 
 log = logging.getLogger("sql-server-mcp")
 server = Server("sql-server-mcp")
+MAX_LIMIT = 1000
 
 
 @server.list_tools()
@@ -17,11 +19,17 @@ async def list_tools() -> list[Tool]:
     return [
         Tool(
             name="read_query",
-            description="Run a SELECT query and return the rows as JSON.",
+            description="Run a read-only SELECT query and return the rows as JSON.",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "sql": {"type": "string", "description": "T-SQL SELECT statement"},
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_LIMIT,
+                        "default": db.MAX_ROWS,
+                    },
                 },
                 "required": ["sql"],
             },
@@ -52,7 +60,13 @@ def _text(payload: object) -> list[TextContent]:
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     if name == "read_query":
-        return _text(db.execute_query(arguments["sql"]))
+        sql = arguments["sql"]
+        limit = max(1, min(int(arguments.get("limit", db.MAX_ROWS)), MAX_LIMIT))
+        try:
+            guard.validate_read_only(sql)
+        except QueryNotReadOnlyError as exc:
+            return _text({"error": str(exc)})
+        return _text(db.execute_query(sql, limit=limit))
 
     if name == "list_tables":
         return _text(db.list_tables())
