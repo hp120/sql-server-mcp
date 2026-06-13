@@ -1,0 +1,15 @@
+import asyncio
+
+import pytest
+
+from sql_server_mcp import server
+
+
+def test_registers_three_tools():
+    tools = asyncio.run(server.mcp.list_tools())
+    assert {tool.name for tool in tools} == {"read_query", "list_tables", "describe_table"}
+
+
+def test_read_query_rejects_writes():
+    with pytest.raises(Exception, match="SELECT"):
+        asyncio.run(server.mcp.call_tool("read_query", {"sql": "DELETE FROM dbo.orders"}))
