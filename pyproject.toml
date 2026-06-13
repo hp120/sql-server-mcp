@@ -15,6 +15,7 @@ dependencies = [
     "mcp>=1.10.0,<2",
     "pyodbc>=5.1.0",
     "python-dotenv>=1.0.0",
+    "sqlglot>=25.0.0",
 ]
 
 [project.optional-dependencies]
