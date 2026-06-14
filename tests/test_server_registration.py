@@ -5,9 +5,14 @@ import pytest
 from sql_server_mcp import server
 
 
-def test_registers_three_tools():
+def test_registers_expected_tools():
     tools = asyncio.run(server.mcp.list_tools())
-    assert {tool.name for tool in tools} == {"read_query", "list_tables", "describe_table"}
+    assert {tool.name for tool in tools} == {
+        "read_query",
+        "list_tables",
+        "describe_table",
+        "validate_query",
+    }
 
 
 def test_read_query_rejects_writes():

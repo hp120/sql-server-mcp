@@ -1,5 +1,6 @@
 import os
 import time
+from contextlib import suppress
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -122,5 +123,37 @@ def describe_table(name: str) -> list[dict]:
             }
             for row in cur.fetchall()
         ]
+    finally:
+        conn.close()
+
+
+def _decode_plan(raw: Any) -> str:
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, (bytes, bytearray)):
+        data = bytes(raw)
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return data.decode("utf-16", errors="replace")
+        return data.decode("utf-8", errors="replace")
+    return str(raw)
+
+
+def get_estimated_plan(sql: str, timeout: int = QUERY_TIMEOUT) -> str:
+    conn = connect()
+    try:
+        conn.autocommit = True
+        conn.timeout = timeout
+        cur = conn.cursor()
+        cur.execute("SET SHOWPLAN_XML ON")
+        try:
+            cur.execute(sql)
+            row = cur.fetchone()
+        finally:
+            # reset in case the connection is pooled
+            with suppress(pyodbc.Error):
+                conn.cursor().execute("SET SHOWPLAN_XML OFF")
+        if row is None or row[0] is None:
+            raise RuntimeError("SQL Server did not return an execution plan.")
+        return _decode_plan(row[0])
     finally:
         conn.close()

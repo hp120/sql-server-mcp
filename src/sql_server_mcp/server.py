@@ -3,7 +3,7 @@ import logging
 
 from mcp.server.fastmcp import FastMCP
 
-from sql_server_mcp import __version__, db, guard
+from sql_server_mcp import __version__, db, guard, plan
 
 logger = logging.getLogger("sql-server-mcp")
 mcp = FastMCP("sql-server-mcp")
@@ -44,6 +44,31 @@ def describe_table(table_name: str) -> str:
     if not columns:
         return _as_json({"error": f"table not found: {table_name}"})
     return _as_json({"table": table_name, "columns": columns})
+
+
+@mcp.tool()
+def validate_query(sql: str) -> str:
+    """Validate a query and return its estimated cost without running it.
+
+    Args:
+        sql: A single T-SQL SELECT statement to validate.
+    """
+    guard.validate_read_only(sql)
+    try:
+        plan_xml = db.get_estimated_plan(sql)
+    except db.ConfigError:
+        raise
+    except Exception as exc:
+        return _as_json({"valid": False, "error": str(exc)})
+    summary = plan.parse_plan_summary(plan_xml)
+    return _as_json(
+        {
+            "valid": True,
+            "statement_type": summary.statement_type,
+            "statement_cost": summary.statement_cost,
+            "estimated_rows": summary.estimated_rows,
+        }
+    )
 
 
 def main() -> None:
