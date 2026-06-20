@@ -11,6 +11,8 @@ def test_registers_expected_tools():
         "read_query",
         "list_tables",
         "describe_table",
+        "find_column",
+        "search_schema",
         "validate_query",
     }
 

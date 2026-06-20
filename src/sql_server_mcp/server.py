@@ -47,6 +47,28 @@ def describe_table(table_name: str) -> str:
 
 
 @mcp.tool()
+def find_column(pattern: str, limit: int = 50) -> str:
+    """Find columns by column name or table name (case-insensitive substring match).
+
+    Args:
+        pattern: Text to look for in column names or table names, e.g. 'email' or 'order'.
+        limit: Maximum number of matches to return (1-500, default 50).
+    """
+    return _as_json({"matches": db.find_column(pattern, limit=limit)})
+
+
+@mcp.tool()
+def search_schema(keyword: str, limit: int = 50) -> str:
+    """Search tables, views, columns and their descriptions for a keyword.
+
+    Args:
+        keyword: Text to look for in object names, column names or MS_Description values.
+        limit: Maximum number of matches to return (1-500, default 50).
+    """
+    return _as_json({"matches": db.search_schema(keyword, limit=limit)})
+
+
+@mcp.tool()
 def validate_query(sql: str) -> str:
     """Validate a query and return its estimated cost without running it.
 

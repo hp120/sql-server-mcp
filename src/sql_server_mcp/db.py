@@ -157,3 +157,120 @@ def get_estimated_plan(sql: str, timeout: int = QUERY_TIMEOUT) -> str:
         return _decode_plan(row[0])
     finally:
         conn.close()
+
+
+def like_pattern(value: str) -> str:
+    escaped = value.replace("[", "[[]").replace("%", "[%]").replace("_", "[_]")
+    return f"%{escaped}%"
+
+
+def _clamp_limit(limit: int, default: int = 50, maximum: int = 500) -> int:
+    try:
+        value = int(limit)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(value, maximum))
+
+
+FIND_COLUMN_SQL = """
+SELECT TOP ({limit})
+    c.TABLE_SCHEMA,
+    c.TABLE_NAME,
+    c.COLUMN_NAME,
+    c.DATA_TYPE,
+    c.IS_NULLABLE
+FROM INFORMATION_SCHEMA.COLUMNS AS c
+WHERE c.COLUMN_NAME LIKE ? OR c.TABLE_NAME LIKE ?
+ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION
+"""
+
+SEARCH_SCHEMA_SQL = """
+SELECT TOP ({limit})
+    m.object_type,
+    m.schema_name,
+    m.table_name,
+    m.column_name,
+    m.description
+FROM (
+    SELECT
+        'TABLE' AS object_type,
+        s.name AS schema_name,
+        t.name AS table_name,
+        CAST(NULL AS sysname) AS column_name,
+        CAST(ep.value AS nvarchar(4000)) AS description
+    FROM sys.tables AS t
+    JOIN sys.schemas AS s ON s.schema_id = t.schema_id
+    LEFT JOIN sys.extended_properties AS ep
+      ON ep.class = 1 AND ep.major_id = t.object_id AND ep.minor_id = 0
+     AND ep.name = 'MS_Description'
+    UNION ALL
+    SELECT
+        'VIEW',
+        s.name,
+        v.name,
+        CAST(NULL AS sysname),
+        CAST(ep.value AS nvarchar(4000))
+    FROM sys.views AS v
+    JOIN sys.schemas AS s ON s.schema_id = v.schema_id
+    LEFT JOIN sys.extended_properties AS ep
+      ON ep.class = 1 AND ep.major_id = v.object_id AND ep.minor_id = 0
+     AND ep.name = 'MS_Description'
+    UNION ALL
+    SELECT
+        'COLUMN',
+        s.name,
+        t.name,
+        c.name,
+        CAST(ep.value AS nvarchar(4000))
+    FROM sys.columns AS c
+    JOIN sys.tables AS t ON t.object_id = c.object_id
+    JOIN sys.schemas AS s ON s.schema_id = t.schema_id
+    LEFT JOIN sys.extended_properties AS ep
+      ON ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id
+     AND ep.name = 'MS_Description'
+) AS m
+WHERE m.table_name LIKE ? OR m.column_name LIKE ? OR m.description LIKE ?
+ORDER BY m.object_type, m.schema_name, m.table_name, m.column_name
+"""
+
+
+def find_column(pattern: str, limit: int = 50) -> list[dict]:
+    limit = _clamp_limit(limit)
+    like = like_pattern(pattern)
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(FIND_COLUMN_SQL.format(limit=limit), like, like)
+        return [
+            {
+                "schema": row[0],
+                "table": row[1],
+                "column": row[2],
+                "data_type": row[3],
+                "nullable": row[4] == "YES",
+            }
+            for row in cur.fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def search_schema(keyword: str, limit: int = 50) -> list[dict]:
+    limit = _clamp_limit(limit)
+    like = like_pattern(keyword)
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(SEARCH_SCHEMA_SQL.format(limit=limit), like, like, like)
+        return [
+            {
+                "object_type": row[0],
+                "schema": row[1],
+                "table": row[2],
+                "column": row[3],
+                "description": row[4],
+            }
+            for row in cur.fetchall()
+        ]
+    finally:
+        conn.close()
