@@ -69,6 +69,34 @@ def search_schema(keyword: str, limit: int = 50) -> str:
 
 
 @mcp.tool()
+def get_relationships(table: str | None = None) -> str:
+    """List foreign-key relationships and render them as a Mermaid erDiagram.
+
+    Args:
+        table: Optional table name (e.g. 'orders' or 'sales.orders') to limit the result
+            to relationships touching that table.
+    """
+    relationships = db.get_relationships(table)
+    return _as_json(
+        {
+            "relationships": relationships,
+            "mermaid": db.build_mermaid_er(relationships),
+        }
+    )
+
+
+@mcp.tool()
+def sample_rows(table: str, limit: int = 5) -> str:
+    """Return a few sample rows from a table or view.
+
+    Args:
+        table: Table or view name, e.g. 'orders' or 'sales.orders'.
+        limit: Number of rows to return (1-100, default 5).
+    """
+    return _as_json(db.sample_rows(table, limit=limit))
+
+
+@mcp.tool()
 def validate_query(sql: str) -> str:
     """Validate a query and return its estimated cost without running it.
 

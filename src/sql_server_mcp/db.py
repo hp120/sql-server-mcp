@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from contextlib import suppress
 from datetime import date, datetime
@@ -40,6 +41,24 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+def _collect(cur: pyodbc.Cursor, started: float, limit: int | None = None) -> dict:
+    columns = [col[0] for col in cur.description] if cur.description else []
+    if limit is None:
+        rows = cur.fetchall()
+        truncated = False
+    else:
+        rows = cur.fetchmany(limit + 1)
+        truncated = len(rows) > limit
+        rows = rows[:limit]
+    return {
+        "columns": columns,
+        "rows": [[_jsonable(v) for v in row] for row in rows],
+        "row_count": len(rows),
+        "truncated": truncated,
+        "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+    }
+
+
 def execute_query(sql: str, limit: int = MAX_ROWS, timeout: int = QUERY_TIMEOUT) -> dict:
     conn = connect()
     try:
@@ -47,17 +66,7 @@ def execute_query(sql: str, limit: int = MAX_ROWS, timeout: int = QUERY_TIMEOUT)
         cur = conn.cursor()
         started = time.perf_counter()
         cur.execute(sql)
-        columns = [col[0] for col in cur.description] if cur.description else []
-        rows = cur.fetchmany(limit + 1)
-        truncated = len(rows) > limit
-        rows = rows[:limit]
-        return {
-            "columns": columns,
-            "rows": [[_jsonable(v) for v in row] for row in rows],
-            "row_count": len(rows),
-            "truncated": truncated,
-            "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
-        }
+        return _collect(cur, started, limit)
     finally:
         conn.close()
 
@@ -272,5 +281,97 @@ def search_schema(keyword: str, limit: int = 50) -> list[dict]:
             }
             for row in cur.fetchall()
         ]
+    finally:
+        conn.close()
+
+
+RELATIONSHIPS_SQL = """
+SELECT
+    fk.name AS constraint_name,
+    sch1.name AS from_schema,
+    t1.name AS from_table,
+    c1.name AS from_column,
+    sch2.name AS to_schema,
+    t2.name AS to_table,
+    c2.name AS to_column
+FROM sys.foreign_keys AS fk
+JOIN sys.foreign_key_columns AS fkc ON fkc.constraint_object_id = fk.object_id
+JOIN sys.tables AS t1 ON t1.object_id = fkc.parent_object_id
+JOIN sys.schemas AS sch1 ON sch1.schema_id = t1.schema_id
+JOIN sys.columns AS c1
+  ON c1.object_id = fkc.parent_object_id AND c1.column_id = fkc.parent_column_id
+JOIN sys.tables AS t2 ON t2.object_id = fkc.referenced_object_id
+JOIN sys.schemas AS sch2 ON sch2.schema_id = t2.schema_id
+JOIN sys.columns AS c2
+  ON c2.object_id = fkc.referenced_object_id AND c2.column_id = fkc.referenced_column_id
+{where}
+ORDER BY sch1.name, t1.name, fk.name, fkc.constraint_column_id
+"""
+
+
+def get_relationships(table: str | None = None) -> list[dict]:
+    where = ""
+    params: list[Any] = []
+    if table:
+        schema, name = split_table_name(table)
+        where = "WHERE (sch1.name = ? AND t1.name = ?) OR (sch2.name = ? AND t2.name = ?)"
+        params = [schema, name, schema, name]
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(RELATIONSHIPS_SQL.format(where=where), params)
+        return [
+            {
+                "constraint": row[0],
+                "from_schema": row[1],
+                "from_table": row[2],
+                "from_column": row[3],
+                "to_schema": row[4],
+                "to_table": row[5],
+                "to_column": row[6],
+            }
+            for row in cur.fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def _mermaid_id(schema: str, table: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", f"{schema}_{table}")
+
+
+def build_mermaid_er(relationships: list[dict]) -> str:
+    lines = ["erDiagram"]
+    edges: dict[tuple[str, str, str], list[str]] = {}
+    for rel in relationships:
+        source = _mermaid_id(rel["from_schema"], rel["from_table"])
+        target = _mermaid_id(rel["to_schema"], rel["to_table"])
+        edges.setdefault((source, target, rel["constraint"]), []).append(rel["from_column"])
+    for (source, target, constraint), columns in edges.items():
+        label = f"{constraint} ({', '.join(columns)})".replace('"', "'")
+        lines.append(f'    {source} }}o--|| {target} : "{label}"')
+    return "\n".join(lines)
+
+
+def sample_rows(table_name: str, limit: int = 5) -> dict:
+    limit = _clamp_limit(limit, default=5, maximum=100)
+    schema, table = split_table_name(table_name)
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
+            "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
+            "AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')",
+            schema,
+            table,
+        )
+        found = cur.fetchone()
+        if found is None:
+            raise ValueError(f"Table or view '{table_name}' was not found.")
+        quoted = f"[{schema.replace(']', ']]')}].[{found[0].replace(']', ']]')}]"
+        started = time.perf_counter()
+        cur.execute(f"SELECT TOP ({limit}) * FROM {quoted}")
+        return _collect(cur, started)
     finally:
         conn.close()

@@ -13,6 +13,8 @@ def test_registers_expected_tools():
         "describe_table",
         "find_column",
         "search_schema",
+        "get_relationships",
+        "sample_rows",
         "validate_query",
     }
 
