@@ -121,6 +121,54 @@ def validate_query(sql: str) -> str:
     )
 
 
+@mcp.tool()
+def explain_query(sql: str) -> str:
+    """Explain how SQL Server would execute a query without running it.
+
+    Args:
+        sql: A single T-SQL SELECT statement to explain.
+    """
+    guard.validate_read_only(sql)
+    try:
+        plan_xml = db.get_estimated_plan(sql)
+    except db.ConfigError:
+        raise
+    except Exception as exc:
+        return _as_json({"error": str(exc)})
+    details = plan.parse_plan_details(plan_xml)
+    return _as_json(
+        {
+            "statement_type": details.statement_type,
+            "statement_cost": details.statement_cost,
+            "estimated_rows": details.estimated_rows,
+            "operators": [
+                {
+                    "node_id": op.node_id,
+                    "physical_op": op.physical_op,
+                    "logical_op": op.logical_op,
+                    "estimated_rows": op.estimated_rows,
+                    "estimated_cpu": op.estimated_cpu,
+                    "estimated_io": op.estimated_io,
+                    "object": op.object_name,
+                }
+                for op in details.operators
+            ],
+            "missing_indexes": [
+                {
+                    "impact": idx.impact,
+                    "schema": idx.schema,
+                    "table": idx.table,
+                    "columns": [
+                        {"usage": column.usage, "name": column.name} for column in idx.columns
+                    ],
+                }
+                for idx in details.missing_indexes
+            ],
+            "warnings": details.warnings,
+        }
+    )
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     logger.info("sql-server-mcp %s", __version__)

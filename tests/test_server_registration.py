@@ -16,6 +16,7 @@ def test_registers_expected_tools():
         "get_relationships",
         "sample_rows",
         "validate_query",
+        "explain_query",
     }
 
 
