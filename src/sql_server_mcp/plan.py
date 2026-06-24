@@ -113,7 +113,9 @@ def parse_plan_summary(xml_text: str) -> PlanSummary:
 
 
 def _operator_object(rel_op: ET.Element) -> str | None:
-    for element in rel_op.iter():
+    queue = [child for child in list(rel_op) if _local_name(child.tag) != "RelOp"]
+    while queue:
+        element = queue.pop(0)
         if _local_name(element.tag) == "Object":
             parts = [
                 _unquote_identifier(element.get(attribute, ""))
@@ -121,6 +123,7 @@ def _operator_object(rel_op: ET.Element) -> str | None:
             ]
             joined = ".".join(part for part in parts if part)
             return joined or None
+        queue.extend(child for child in list(element) if _local_name(child.tag) != "RelOp")
     return None
 
 

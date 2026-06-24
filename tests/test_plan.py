@@ -39,6 +39,7 @@ def test_parse_plan_details_extracts_operators_indexes_and_warnings():
     assert [op.node_id for op in details.operators] == ["0", "1", "2"]
     assert details.operators[0].physical_op == "Hash Match"
     assert details.operators[0].logical_op == "Inner Join"
+    assert details.operators[0].object_name is None
     assert details.operators[1].object_name == "dbo.customers.PK_customers"
     assert details.operators[2].object_name == "dbo.orders.PK_orders"
     assert details.operators[2].estimated_cpu == pytest.approx(0.2)
