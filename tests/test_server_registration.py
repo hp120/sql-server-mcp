@@ -23,3 +23,20 @@ def test_registers_expected_tools():
 def test_read_query_rejects_writes():
     with pytest.raises(Exception, match="SELECT"):
         asyncio.run(server.mcp.call_tool("read_query", {"sql": "DELETE FROM dbo.orders"}))
+
+
+def test_registers_schema_resources_and_prompts():
+    resources = asyncio.run(server.mcp.list_resources())
+    templates = asyncio.run(server.mcp.list_resource_templates())
+    prompts = asyncio.run(server.mcp.list_prompts())
+
+    assert "mssql://schema/tables" in {str(resource.uri) for resource in resources}
+    assert "mssql://schema/relationships" in {str(resource.uri) for resource in resources}
+    assert any(
+        template.uriTemplate == "mssql://schema/tables/{table_name}" for template in templates
+    )
+    assert {prompt.name for prompt in prompts} == {
+        "explore_database",
+        "explain_query",
+        "investigate_slow_query",
+    }
