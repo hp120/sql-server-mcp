@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -40,3 +41,31 @@ def test_registers_schema_resources_and_prompts():
         "explain_query",
         "investigate_slow_query",
     }
+
+
+def test_tools_are_annotated_read_only_and_publish_output_schemas():
+    tools = asyncio.run(server.mcp.list_tools())
+    for tool in tools:
+        assert tool.annotations is not None, tool.name
+        assert tool.annotations.readOnlyHint is True, tool.name
+        assert tool.annotations.destructiveHint is False, tool.name
+        assert tool.annotations.idempotentHint is True, tool.name
+        assert tool.outputSchema is not None, tool.name
+
+
+def test_read_query_returns_structured_content(monkeypatch):
+    fake = {
+        "columns": ["x"],
+        "rows": [[1]],
+        "row_count": 1,
+        "truncated": False,
+        "elapsed_ms": 0.5,
+    }
+    monkeypatch.setattr(server.db, "execute_query", lambda sql, limit=100: fake)
+
+    content, structured = asyncio.run(
+        server.mcp.call_tool("read_query", {"sql": "SELECT 1 AS x"})
+    )
+
+    assert structured == fake
+    assert json.loads(content[0].text) == structured

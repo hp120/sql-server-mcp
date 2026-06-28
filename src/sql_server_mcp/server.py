@@ -2,20 +2,38 @@ import json
 import logging
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
-from sql_server_mcp import __version__, db, guard, plan
+from sql_server_mcp import __version__, db, guard, models, plan
 
 logger = logging.getLogger("sql-server-mcp")
 mcp = FastMCP("sql-server-mcp")
 MAX_LIMIT = 1000
+
+READ_ONLY = ToolAnnotations(
+    readOnlyHint=True,
+    destructiveHint=False,
+    idempotentHint=True,
+    openWorldHint=False,
+)
 
 
 def _as_json(payload: object) -> str:
     return json.dumps(payload, indent=2, default=str)
 
 
-@mcp.tool()
-def read_query(sql: str, limit: int = db.MAX_ROWS) -> str:
+def _query_result(result: dict) -> models.QueryResult:
+    return models.QueryResult(
+        columns=result["columns"],
+        rows=result["rows"],
+        row_count=result["row_count"],
+        truncated=result["truncated"],
+        elapsed_ms=result["elapsed_ms"],
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def read_query(sql: str, limit: int = db.MAX_ROWS) -> models.QueryResult:
     """Run a read-only SELECT query against SQL Server.
 
     Args:
@@ -24,17 +42,26 @@ def read_query(sql: str, limit: int = db.MAX_ROWS) -> str:
     """
     guard.validate_read_only(sql)
     limit = max(1, min(int(limit), MAX_LIMIT))
-    return _as_json(db.execute_query(sql, limit=limit))
+    return _query_result(db.execute_query(sql, limit=limit))
 
 
-@mcp.tool()
-def list_tables() -> str:
+@mcp.tool(annotations=READ_ONLY)
+def list_tables() -> models.TablesResult:
     """List the tables and views in the connected database."""
-    return _as_json(db.list_tables())
+    return models.TablesResult(
+        tables=[
+            models.TableInfo(
+                schema_name=row["schema"],
+                table_name=row["table"],
+                table_type=row["type"],
+            )
+            for row in db.list_tables()
+        ]
+    )
 
 
-@mcp.tool()
-def describe_table(table_name: str) -> str:
+@mcp.tool(annotations=READ_ONLY)
+def describe_table(table_name: str) -> models.TableDescription:
     """Describe the columns of a table or view.
 
     Args:
@@ -42,34 +69,59 @@ def describe_table(table_name: str) -> str:
     """
     columns = db.describe_table(table_name)
     if not columns:
-        return _as_json({"error": f"table not found: {table_name}"})
-    return _as_json({"table": table_name, "columns": columns})
+        raise ValueError(f"table not found: {table_name}")
+    return models.TableDescription(
+        table=table_name,
+        columns=[models.ColumnInfo(**column) for column in columns],
+    )
 
 
-@mcp.tool()
-def find_column(pattern: str, limit: int = 50) -> str:
+@mcp.tool(annotations=READ_ONLY)
+def find_column(pattern: str, limit: int = 50) -> models.ColumnMatches:
     """Find columns by column name or table name (case-insensitive substring match).
 
     Args:
         pattern: Text to look for in column names or table names, e.g. 'email' or 'order'.
         limit: Maximum number of matches to return (1-500, default 50).
     """
-    return _as_json({"matches": db.find_column(pattern, limit=limit)})
+    return models.ColumnMatches(
+        matches=[
+            models.ColumnMatch(
+                schema_name=row["schema"],
+                table_name=row["table"],
+                column_name=row["column"],
+                data_type=row["data_type"],
+                nullable=row["nullable"],
+            )
+            for row in db.find_column(pattern, limit=limit)
+        ]
+    )
 
 
-@mcp.tool()
-def search_schema(keyword: str, limit: int = 50) -> str:
+@mcp.tool(annotations=READ_ONLY)
+def search_schema(keyword: str, limit: int = 50) -> models.SchemaMatches:
     """Search tables, views, columns and their descriptions for a keyword.
 
     Args:
         keyword: Text to look for in object names, column names or MS_Description values.
         limit: Maximum number of matches to return (1-500, default 50).
     """
-    return _as_json({"matches": db.search_schema(keyword, limit=limit)})
+    return models.SchemaMatches(
+        matches=[
+            models.SchemaMatch(
+                object_type=row["object_type"],
+                schema_name=row["schema"],
+                table_name=row["table"],
+                column_name=row["column"],
+                description=row["description"],
+            )
+            for row in db.search_schema(keyword, limit=limit)
+        ]
+    )
 
 
-@mcp.tool()
-def get_relationships(table: str | None = None) -> str:
+@mcp.tool(annotations=READ_ONLY)
+def get_relationships(table: str | None = None) -> models.Relationships:
     """List foreign-key relationships and render them as a Mermaid erDiagram.
 
     Args:
@@ -77,27 +129,25 @@ def get_relationships(table: str | None = None) -> str:
             to relationships touching that table.
     """
     relationships = db.get_relationships(table)
-    return _as_json(
-        {
-            "relationships": relationships,
-            "mermaid": db.build_mermaid_er(relationships),
-        }
+    return models.Relationships(
+        relationships=[models.Relationship(**row) for row in relationships],
+        mermaid=db.build_mermaid_er(relationships),
     )
 
 
-@mcp.tool()
-def sample_rows(table: str, limit: int = 5) -> str:
+@mcp.tool(annotations=READ_ONLY)
+def sample_rows(table: str, limit: int = 5) -> models.QueryResult:
     """Return a few sample rows from a table or view.
 
     Args:
         table: Table or view name, e.g. 'orders' or 'sales.orders'.
         limit: Number of rows to return (1-100, default 5).
     """
-    return _as_json(db.sample_rows(table, limit=limit))
+    return _query_result(db.sample_rows(table, limit=limit))
 
 
-@mcp.tool()
-def validate_query(sql: str) -> str:
+@mcp.tool(annotations=READ_ONLY)
+def validate_query(sql: str) -> models.ValidationResult:
     """Validate a query and return its estimated cost without running it.
 
     Args:
@@ -109,20 +159,18 @@ def validate_query(sql: str) -> str:
     except db.ConfigError:
         raise
     except Exception as exc:
-        return _as_json({"valid": False, "error": str(exc)})
+        return models.ValidationResult(valid=False, error=str(exc))
     summary = plan.parse_plan_summary(plan_xml)
-    return _as_json(
-        {
-            "valid": True,
-            "statement_type": summary.statement_type,
-            "statement_cost": summary.statement_cost,
-            "estimated_rows": summary.estimated_rows,
-        }
+    return models.ValidationResult(
+        valid=True,
+        statement_type=summary.statement_type,
+        statement_cost=summary.statement_cost,
+        estimated_rows=summary.estimated_rows,
     )
 
 
-@mcp.tool()
-def explain_query(sql: str) -> str:
+@mcp.tool(annotations=READ_ONLY)
+def explain_query(sql: str) -> models.ExplainPlan:
     """Explain how SQL Server would execute a query without running it.
 
     Args:
@@ -134,38 +182,37 @@ def explain_query(sql: str) -> str:
     except db.ConfigError:
         raise
     except Exception as exc:
-        return _as_json({"error": str(exc)})
+        return models.ExplainPlan(error=str(exc))
     details = plan.parse_plan_details(plan_xml)
-    return _as_json(
-        {
-            "statement_type": details.statement_type,
-            "statement_cost": details.statement_cost,
-            "estimated_rows": details.estimated_rows,
-            "operators": [
-                {
-                    "node_id": op.node_id,
-                    "physical_op": op.physical_op,
-                    "logical_op": op.logical_op,
-                    "estimated_rows": op.estimated_rows,
-                    "estimated_cpu": op.estimated_cpu,
-                    "estimated_io": op.estimated_io,
-                    "object": op.object_name,
-                }
-                for op in details.operators
-            ],
-            "missing_indexes": [
-                {
-                    "impact": idx.impact,
-                    "schema": idx.schema,
-                    "table": idx.table,
-                    "columns": [
-                        {"usage": column.usage, "name": column.name} for column in idx.columns
-                    ],
-                }
-                for idx in details.missing_indexes
-            ],
-            "warnings": details.warnings,
-        }
+    return models.ExplainPlan(
+        statement_type=details.statement_type,
+        statement_cost=details.statement_cost,
+        estimated_rows=details.estimated_rows,
+        operators=[
+            models.PlanOperator(
+                node_id=op.node_id,
+                physical_op=op.physical_op,
+                logical_op=op.logical_op,
+                estimated_rows=op.estimated_rows,
+                estimated_cpu=op.estimated_cpu,
+                estimated_io=op.estimated_io,
+                object=op.object_name,
+            )
+            for op in details.operators
+        ],
+        missing_indexes=[
+            models.MissingIndex(
+                impact=index.impact,
+                schema_name=index.schema,
+                table_name=index.table,
+                columns=[
+                    models.MissingIndexColumn(usage=column.usage, name=column.name)
+                    for column in index.columns
+                ],
+            )
+            for index in details.missing_indexes
+        ],
+        warnings=details.warnings,
     )
 
 
