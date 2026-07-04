@@ -1,9 +1,10 @@
 import asyncio
 import json
+import threading
 
 import pytest
 
-from sql_server_mcp import server
+from sql_server_mcp import db, server
 
 
 def test_registers_expected_tools():
@@ -61,7 +62,9 @@ def test_read_query_returns_structured_content(monkeypatch):
         "truncated": False,
         "elapsed_ms": 0.5,
     }
-    monkeypatch.setattr(server.db, "execute_query", lambda sql, limit=100: fake)
+    monkeypatch.setattr(
+        server.db, "execute_query", lambda sql, limit=100, **kwargs: fake
+    )
 
     content, structured = asyncio.run(
         server.mcp.call_tool("read_query", {"sql": "SELECT 1 AS x"})
@@ -69,3 +72,48 @@ def test_read_query_returns_structured_content(monkeypatch):
 
     assert structured == fake
     assert json.loads(content[0].text) == structured
+
+
+def test_transport_settings_default_to_stdio(monkeypatch):
+    monkeypatch.delenv("MCP_TRANSPORT", raising=False)
+    assert server._transport_settings() == ("stdio", "", 0)
+
+
+def test_transport_settings_supports_streamable_http(monkeypatch):
+    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+    monkeypatch.setenv("MCP_HOST", "0.0.0.0")
+    monkeypatch.setenv("MCP_PORT", "9000")
+    assert server._transport_settings() == ("streamable-http", "0.0.0.0", 9000)
+
+
+def test_transport_settings_falls_back_on_invalid_port(monkeypatch):
+    monkeypatch.setenv("MCP_TRANSPORT", "http")
+    monkeypatch.setenv("MCP_PORT", "not-a-port")
+    assert server._transport_settings() == ("streamable-http", "127.0.0.1", 8000)
+
+
+def test_read_query_cancellation_cancels_the_cursor(monkeypatch):
+    started = threading.Event()
+    cancelled = threading.Event()
+
+    class FakeCursor:
+        def cancel(self):
+            cancelled.set()
+
+    def fake_execute(sql, limit=100, cancel_event=None, on_cursor=None):
+        on_cursor(FakeCursor())
+        started.set()
+        assert cancel_event.wait(5), "cancel event was never set"
+        raise db.QueryCancelledError("cancelled")
+
+    monkeypatch.setattr(server.db, "execute_query", fake_execute)
+
+    async def scenario():
+        task = asyncio.create_task(server.read_query("SELECT 1", ctx=None))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert cancelled.is_set()

@@ -1,7 +1,14 @@
+import asyncio
+import functools
 import json
 import logging
+import os
+import threading
+from contextlib import suppress
+from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+import anyio
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
 from sql_server_mcp import __version__, db, guard, models, plan
@@ -32,8 +39,45 @@ def _query_result(result: dict) -> models.QueryResult:
     )
 
 
+async def _report_progress(ctx: Context | None, progress: float, message: str) -> None:
+    """Report progress if the client asked for it."""
+    if ctx is None:
+        return
+    with suppress(ValueError):
+        await ctx.report_progress(progress, 100, message)
+
+
+async def _execute_query_cancellable(sql: str, limit: int) -> dict:
+    cancel_event = threading.Event()
+    cursors: list[Any] = []
+
+    def on_cursor(cursor: Any) -> None:
+        cursors.append(cursor)
+
+    def run() -> dict:
+        return db.execute_query(
+            sql,
+            limit=limit,
+            cancel_event=cancel_event,
+            on_cursor=on_cursor,
+        )
+
+    try:
+        return await anyio.to_thread.run_sync(run, abandon_on_cancel=True)
+    except asyncio.CancelledError:
+        cancel_event.set()
+        for cursor in cursors:
+            with suppress(Exception):
+                cursor.cancel()
+        raise
+
+
 @mcp.tool(annotations=READ_ONLY)
-def read_query(sql: str, limit: int = db.MAX_ROWS) -> models.QueryResult:
+async def read_query(
+    sql: str,
+    limit: int = db.MAX_ROWS,
+    ctx: Context | None = None,
+) -> models.QueryResult:
     """Run a read-only SELECT query against SQL Server.
 
     Args:
@@ -42,7 +86,10 @@ def read_query(sql: str, limit: int = db.MAX_ROWS) -> models.QueryResult:
     """
     guard.validate_read_only(sql)
     limit = max(1, min(int(limit), MAX_LIMIT))
-    return _query_result(db.execute_query(sql, limit=limit))
+    await _report_progress(ctx, 0, "Running query")
+    result = await _execute_query_cancellable(sql, limit)
+    await _report_progress(ctx, 100, "Query finished")
+    return _query_result(result)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -136,18 +183,19 @@ def get_relationships(table: str | None = None) -> models.Relationships:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def sample_rows(table: str, limit: int = 5) -> models.QueryResult:
+async def sample_rows(table: str, limit: int = 5) -> models.QueryResult:
     """Return a few sample rows from a table or view.
 
     Args:
         table: Table or view name, e.g. 'orders' or 'sales.orders'.
         limit: Number of rows to return (1-100, default 5).
     """
-    return _query_result(db.sample_rows(table, limit=limit))
+    result = await anyio.to_thread.run_sync(functools.partial(db.sample_rows, table, limit=limit))
+    return _query_result(result)
 
 
 @mcp.tool(annotations=READ_ONLY)
-def validate_query(sql: str) -> models.ValidationResult:
+async def validate_query(sql: str) -> models.ValidationResult:
     """Validate a query and return its estimated cost without running it.
 
     Args:
@@ -155,7 +203,7 @@ def validate_query(sql: str) -> models.ValidationResult:
     """
     guard.validate_read_only(sql)
     try:
-        plan_xml = db.get_estimated_plan(sql)
+        plan_xml = await anyio.to_thread.run_sync(functools.partial(db.get_estimated_plan, sql))
     except db.ConfigError:
         raise
     except Exception as exc:
@@ -170,7 +218,7 @@ def validate_query(sql: str) -> models.ValidationResult:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def explain_query(sql: str) -> models.ExplainPlan:
+async def explain_query(sql: str) -> models.ExplainPlan:
     """Explain how SQL Server would execute a query without running it.
 
     Args:
@@ -178,7 +226,7 @@ def explain_query(sql: str) -> models.ExplainPlan:
     """
     guard.validate_read_only(sql)
     try:
-        plan_xml = db.get_estimated_plan(sql)
+        plan_xml = await anyio.to_thread.run_sync(functools.partial(db.get_estimated_plan, sql))
     except db.ConfigError:
         raise
     except Exception as exc:
@@ -287,9 +335,34 @@ def investigate_slow_query_prompt(sql: str) -> str:
     )
 
 
+def _transport_settings() -> tuple[str, str, int]:
+    transport = os.getenv("MCP_TRANSPORT", "stdio").strip().lower() or "stdio"
+    if transport in {"http", "streamable-http"}:
+        host = os.getenv("MCP_HOST", "127.0.0.1").strip() or "127.0.0.1"
+        try:
+            port = int(os.getenv("MCP_PORT", "8000"))
+        except ValueError:
+            port = 8000
+        return "streamable-http", host, port
+    return "stdio", "", 0
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    logger.info("sql-server-mcp %s", __version__)
+    transport, host, port = _transport_settings()
+    if transport == "streamable-http":
+        mcp.settings.host = host
+        mcp.settings.port = port
+        logger.info(
+            "sql-server-mcp %s (streamable HTTP on http://%s:%s%s)",
+            __version__,
+            host,
+            port,
+            mcp.settings.streamable_http_path,
+        )
+        mcp.run(transport="streamable-http")
+        return
+    logger.info("sql-server-mcp %s (stdio)", __version__)
     mcp.run()
 
 

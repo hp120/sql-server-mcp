@@ -1,6 +1,8 @@
 import os
 import re
+import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import date, datetime
 from decimal import Decimal
@@ -18,6 +20,10 @@ LOGIN_TIMEOUT = 15
 
 class ConfigError(RuntimeError):
     pass
+
+
+class QueryCancelledError(RuntimeError):
+    """Raised when a query is cancelled by the MCP client."""
 
 
 def _connection_string() -> str:
@@ -59,14 +65,29 @@ def _collect(cur: pyodbc.Cursor, started: float, limit: int | None = None) -> di
     }
 
 
-def execute_query(sql: str, limit: int = MAX_ROWS, timeout: int = QUERY_TIMEOUT) -> dict:
+def execute_query(
+    sql: str,
+    limit: int = MAX_ROWS,
+    timeout: int = QUERY_TIMEOUT,
+    cancel_event: threading.Event | None = None,
+    on_cursor: Callable[[pyodbc.Cursor], None] | None = None,
+) -> dict:
     conn = connect()
     try:
         conn.timeout = timeout
         cur = conn.cursor()
+        if on_cursor is not None:
+            on_cursor(cur)
+        if cancel_event is not None and cancel_event.is_set():
+            raise QueryCancelledError("Query was cancelled before it started.")
         started = time.perf_counter()
-        cur.execute(sql)
-        return _collect(cur, started, limit)
+        try:
+            cur.execute(sql)
+            return _collect(cur, started, limit)
+        except pyodbc.Error as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise QueryCancelledError("Query was cancelled.") from exc
+            raise
     finally:
         conn.close()
 
