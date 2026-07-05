@@ -11,7 +11,7 @@ import anyio
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 
-from sql_server_mcp import __version__, db, guard, models, plan
+from sql_server_mcp import __version__, config, db, guard, models, plan
 
 logger = logging.getLogger("sql-server-mcp")
 mcp = FastMCP("sql-server-mcp")
@@ -47,7 +47,7 @@ async def _report_progress(ctx: Context | None, progress: float, message: str) -
         await ctx.report_progress(progress, 100, message)
 
 
-async def _execute_query_cancellable(sql: str, limit: int) -> dict:
+async def _execute_query_cancellable(sql: str, limit: int, profile: str | None = None) -> dict:
     cancel_event = threading.Event()
     cursors: list[Any] = []
 
@@ -58,6 +58,7 @@ async def _execute_query_cancellable(sql: str, limit: int) -> dict:
         return db.execute_query(
             sql,
             limit=limit,
+            profile=profile,
             cancel_event=cancel_event,
             on_cursor=on_cursor,
         )
@@ -76,6 +77,7 @@ async def _execute_query_cancellable(sql: str, limit: int) -> dict:
 async def read_query(
     sql: str,
     limit: int = db.MAX_ROWS,
+    profile: str | None = None,
     ctx: Context | None = None,
 ) -> models.QueryResult:
     """Run a read-only SELECT query against SQL Server.
@@ -83,18 +85,23 @@ async def read_query(
     Args:
         sql: A single T-SQL SELECT statement. INSERT/UPDATE/DELETE and DDL are rejected.
         limit: Maximum number of rows to return (1-1000, default 100).
+        profile: Optional connection profile name. Defaults to the server's default profile.
     """
     guard.validate_read_only(sql)
     limit = max(1, min(int(limit), MAX_LIMIT))
     await _report_progress(ctx, 0, "Running query")
-    result = await _execute_query_cancellable(sql, limit)
+    result = await _execute_query_cancellable(sql, limit, profile)
     await _report_progress(ctx, 100, "Query finished")
     return _query_result(result)
 
 
 @mcp.tool(annotations=READ_ONLY)
-def list_tables() -> models.TablesResult:
-    """List the tables and views in the connected database."""
+def list_tables(profile: str | None = None) -> models.TablesResult:
+    """List the tables and views in the connected database.
+
+    Args:
+        profile: Optional connection profile name. Defaults to the server's default profile.
+    """
     return models.TablesResult(
         tables=[
             models.TableInfo(
@@ -102,19 +109,20 @@ def list_tables() -> models.TablesResult:
                 table_name=row["table"],
                 table_type=row["type"],
             )
-            for row in db.list_tables()
+            for row in db.list_tables(profile=profile)
         ]
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def describe_table(table_name: str) -> models.TableDescription:
+def describe_table(table_name: str, profile: str | None = None) -> models.TableDescription:
     """Describe the columns of a table or view.
 
     Args:
         table_name: Table or view name, e.g. 'orders' or 'sales.orders'.
+        profile: Optional connection profile name. Defaults to the server's default profile.
     """
-    columns = db.describe_table(table_name)
+    columns = db.describe_table(table_name, profile=profile)
     if not columns:
         raise ValueError(f"table not found: {table_name}")
     return models.TableDescription(
@@ -124,12 +132,15 @@ def describe_table(table_name: str) -> models.TableDescription:
 
 
 @mcp.tool(annotations=READ_ONLY)
-def find_column(pattern: str, limit: int = 50) -> models.ColumnMatches:
+def find_column(
+    pattern: str, limit: int = 50, profile: str | None = None
+) -> models.ColumnMatches:
     """Find columns by column name or table name (case-insensitive substring match).
 
     Args:
         pattern: Text to look for in column names or table names, e.g. 'email' or 'order'.
         limit: Maximum number of matches to return (1-500, default 50).
+        profile: Optional connection profile name. Defaults to the server's default profile.
     """
     return models.ColumnMatches(
         matches=[
@@ -140,18 +151,21 @@ def find_column(pattern: str, limit: int = 50) -> models.ColumnMatches:
                 data_type=row["data_type"],
                 nullable=row["nullable"],
             )
-            for row in db.find_column(pattern, limit=limit)
+            for row in db.find_column(pattern, limit=limit, profile=profile)
         ]
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def search_schema(keyword: str, limit: int = 50) -> models.SchemaMatches:
+def search_schema(
+    keyword: str, limit: int = 50, profile: str | None = None
+) -> models.SchemaMatches:
     """Search tables, views, columns and their descriptions for a keyword.
 
     Args:
         keyword: Text to look for in object names, column names or MS_Description values.
         limit: Maximum number of matches to return (1-500, default 50).
+        profile: Optional connection profile name. Defaults to the server's default profile.
     """
     return models.SchemaMatches(
         matches=[
@@ -162,20 +176,23 @@ def search_schema(keyword: str, limit: int = 50) -> models.SchemaMatches:
                 column_name=row["column"],
                 description=row["description"],
             )
-            for row in db.search_schema(keyword, limit=limit)
+            for row in db.search_schema(keyword, limit=limit, profile=profile)
         ]
     )
 
 
 @mcp.tool(annotations=READ_ONLY)
-def get_relationships(table: str | None = None) -> models.Relationships:
+def get_relationships(
+    table: str | None = None, profile: str | None = None
+) -> models.Relationships:
     """List foreign-key relationships and render them as a Mermaid erDiagram.
 
     Args:
         table: Optional table name (e.g. 'orders' or 'sales.orders') to limit the result
             to relationships touching that table.
+        profile: Optional connection profile name. Defaults to the server's default profile.
     """
-    relationships = db.get_relationships(table)
+    relationships = db.get_relationships(table, profile=profile)
     return models.Relationships(
         relationships=[models.Relationship(**row) for row in relationships],
         mermaid=db.build_mermaid_er(relationships),
@@ -183,28 +200,36 @@ def get_relationships(table: str | None = None) -> models.Relationships:
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def sample_rows(table: str, limit: int = 5) -> models.QueryResult:
+async def sample_rows(
+    table: str, limit: int = 5, profile: str | None = None
+) -> models.QueryResult:
     """Return a few sample rows from a table or view.
 
     Args:
         table: Table or view name, e.g. 'orders' or 'sales.orders'.
         limit: Number of rows to return (1-100, default 5).
+        profile: Optional connection profile name. Defaults to the server's default profile.
     """
-    result = await anyio.to_thread.run_sync(functools.partial(db.sample_rows, table, limit=limit))
+    result = await anyio.to_thread.run_sync(
+        functools.partial(db.sample_rows, table, limit=limit, profile=profile)
+    )
     return _query_result(result)
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def validate_query(sql: str) -> models.ValidationResult:
+async def validate_query(sql: str, profile: str | None = None) -> models.ValidationResult:
     """Validate a query and return its estimated cost without running it.
 
     Args:
         sql: A single T-SQL SELECT statement to validate.
+        profile: Optional connection profile name. Defaults to the server's default profile.
     """
     guard.validate_read_only(sql)
     try:
-        plan_xml = await anyio.to_thread.run_sync(functools.partial(db.get_estimated_plan, sql))
-    except db.ConfigError:
+        plan_xml = await anyio.to_thread.run_sync(
+            functools.partial(db.get_estimated_plan, sql, profile=profile)
+        )
+    except config.ProfileConfigError:
         raise
     except Exception as exc:
         return models.ValidationResult(valid=False, error=str(exc))
@@ -218,16 +243,19 @@ async def validate_query(sql: str) -> models.ValidationResult:
 
 
 @mcp.tool(annotations=READ_ONLY)
-async def explain_query(sql: str) -> models.ExplainPlan:
+async def explain_query(sql: str, profile: str | None = None) -> models.ExplainPlan:
     """Explain how SQL Server would execute a query without running it.
 
     Args:
         sql: A single T-SQL SELECT statement to explain.
+        profile: Optional connection profile name. Defaults to the server's default profile.
     """
     guard.validate_read_only(sql)
     try:
-        plan_xml = await anyio.to_thread.run_sync(functools.partial(db.get_estimated_plan, sql))
-    except db.ConfigError:
+        plan_xml = await anyio.to_thread.run_sync(
+            functools.partial(db.get_estimated_plan, sql, profile=profile)
+        )
+    except config.ProfileConfigError:
         raise
     except Exception as exc:
         return models.ExplainPlan(error=str(exc))

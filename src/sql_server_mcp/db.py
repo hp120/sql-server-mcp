@@ -1,4 +1,3 @@
-import os
 import re
 import threading
 import time
@@ -11,30 +10,23 @@ from typing import Any
 import pyodbc
 from dotenv import load_dotenv
 
+from sql_server_mcp import config
+
 load_dotenv()
+pyodbc.pooling = True
 
 MAX_ROWS = 100
 QUERY_TIMEOUT = 30
 LOGIN_TIMEOUT = 15
 
 
-class ConfigError(RuntimeError):
-    pass
-
-
 class QueryCancelledError(RuntimeError):
     """Raised when a query is cancelled by the MCP client."""
 
 
-def _connection_string() -> str:
-    value = os.getenv("MSSQL_CONNECTION_STRING")
-    if not value:
-        raise ConfigError("MSSQL_CONNECTION_STRING is not set (see .env.example)")
-    return value
-
-
-def connect() -> pyodbc.Connection:
-    return pyodbc.connect(_connection_string(), timeout=LOGIN_TIMEOUT)
+def connect(profile: str | None = None) -> pyodbc.Connection:
+    resolved = config.get_profile(profile)
+    return pyodbc.connect(resolved.connection_string, timeout=LOGIN_TIMEOUT)
 
 
 def _jsonable(value: Any) -> Any:
@@ -69,10 +61,11 @@ def execute_query(
     sql: str,
     limit: int = MAX_ROWS,
     timeout: int = QUERY_TIMEOUT,
+    profile: str | None = None,
     cancel_event: threading.Event | None = None,
     on_cursor: Callable[[pyodbc.Cursor], None] | None = None,
 ) -> dict:
-    conn = connect()
+    conn = connect(profile)
     try:
         conn.timeout = timeout
         cur = conn.cursor()
@@ -100,8 +93,8 @@ def split_table_name(name: str) -> tuple[str, str]:
     return "dbo", name
 
 
-def list_tables() -> list[dict]:
-    conn = connect()
+def list_tables(profile: str | None = None) -> list[dict]:
+    conn = connect(profile)
     try:
         cur = conn.cursor()
         cur.execute(
@@ -118,7 +111,7 @@ def list_tables() -> list[dict]:
         conn.close()
 
 
-def describe_table(name: str) -> list[dict]:
+def describe_table(name: str, profile: str | None = None) -> list[dict]:
     schema, table = split_table_name(name)
     sql = """
         SELECT c.COLUMN_NAME, c.DATA_TYPE, c.CHARACTER_MAXIMUM_LENGTH,
@@ -138,7 +131,7 @@ def describe_table(name: str) -> list[dict]:
         WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?
         ORDER BY c.ORDINAL_POSITION
     """
-    conn = connect()
+    conn = connect(profile)
     try:
         cur = conn.cursor()
         cur.execute(sql, schema, table)
@@ -168,8 +161,10 @@ def _decode_plan(raw: Any) -> str:
     return str(raw)
 
 
-def get_estimated_plan(sql: str, timeout: int = QUERY_TIMEOUT) -> str:
-    conn = connect()
+def get_estimated_plan(
+    sql: str, timeout: int = QUERY_TIMEOUT, profile: str | None = None
+) -> str:
+    conn = connect(profile)
     try:
         conn.autocommit = True
         conn.timeout = timeout
@@ -264,10 +259,10 @@ ORDER BY m.object_type, m.schema_name, m.table_name, m.column_name
 """
 
 
-def find_column(pattern: str, limit: int = 50) -> list[dict]:
+def find_column(pattern: str, limit: int = 50, profile: str | None = None) -> list[dict]:
     limit = _clamp_limit(limit)
     like = like_pattern(pattern)
-    conn = connect()
+    conn = connect(profile)
     try:
         cur = conn.cursor()
         cur.execute(FIND_COLUMN_SQL.format(limit=limit), like, like)
@@ -285,10 +280,10 @@ def find_column(pattern: str, limit: int = 50) -> list[dict]:
         conn.close()
 
 
-def search_schema(keyword: str, limit: int = 50) -> list[dict]:
+def search_schema(keyword: str, limit: int = 50, profile: str | None = None) -> list[dict]:
     limit = _clamp_limit(limit)
     like = like_pattern(keyword)
-    conn = connect()
+    conn = connect(profile)
     try:
         cur = conn.cursor()
         cur.execute(SEARCH_SCHEMA_SQL.format(limit=limit), like, like, like)
@@ -330,14 +325,14 @@ ORDER BY sch1.name, t1.name, fk.name, fkc.constraint_column_id
 """
 
 
-def get_relationships(table: str | None = None) -> list[dict]:
+def get_relationships(table: str | None = None, profile: str | None = None) -> list[dict]:
     where = ""
     params: list[Any] = []
     if table:
         schema, name = split_table_name(table)
         where = "WHERE (sch1.name = ? AND t1.name = ?) OR (sch2.name = ? AND t2.name = ?)"
         params = [schema, name, schema, name]
-    conn = connect()
+    conn = connect(profile)
     try:
         cur = conn.cursor()
         cur.execute(RELATIONSHIPS_SQL.format(where=where), params)
@@ -374,10 +369,10 @@ def build_mermaid_er(relationships: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def sample_rows(table_name: str, limit: int = 5) -> dict:
+def sample_rows(table_name: str, limit: int = 5, profile: str | None = None) -> dict:
     limit = _clamp_limit(limit, default=5, maximum=100)
     schema, table = split_table_name(table_name)
-    conn = connect()
+    conn = connect(profile)
     try:
         cur = conn.cursor()
         cur.execute(

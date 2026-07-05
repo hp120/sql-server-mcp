@@ -100,7 +100,7 @@ def test_read_query_cancellation_cancels_the_cursor(monkeypatch):
         def cancel(self):
             cancelled.set()
 
-    def fake_execute(sql, limit=100, cancel_event=None, on_cursor=None):
+    def fake_execute(sql, limit=100, cancel_event=None, on_cursor=None, **kwargs):
         on_cursor(FakeCursor())
         started.set()
         assert cancel_event.wait(5), "cancel event was never set"
