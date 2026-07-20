@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-16"?>
+<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.2" Build="16.0.1000.6">
+  <BatchSequence>
+    <Batch>
+      <Statements>
+        <StmtSimple StatementCompId="1" StatementEstRows="1200" StatementId="1" StatementOptmLevel="FULL"
+                    StatementSubTreeCost="4.5678" StatementText="SELECT c.name, SUM(o.total) ..." StatementType="SELECT">
+          <QueryPlan CachedPlanSize="48" CompileTime="12" CompileCPU="12" CompileMemory="512">
+            <MissingIndexes>
+              <MissingIndexGroup Impact="87.42">
+                <MissingIndex Database="[demo]" Schema="[dbo]" Table="[orders]">
+                  <ColumnGroup Usage="EQUALITY">
+                    <Column Name="[customer_id]" ColumnId="2"/>
+                    <Column Name="[status]" ColumnId="4"/>
+                  </ColumnGroup>
+                  <ColumnGroup Usage="INEQUALITY">
+                    <Column Name="[ordered_at]" ColumnId="3"/>
+                  </ColumnGroup>
+                  <ColumnGroup Usage="INCLUDE">
+                    <Column Name="[total]" ColumnId="5"/>
+                  </ColumnGroup>
+                </MissingIndex>
+              </MissingIndexGroup>
+            </MissingIndexes>
+            <RelOp AvgRowSize="45" EstimateCPU="0.51" EstimateIO="0.4" EstimateRebinds="0" EstimateRewinds="0"
+                   EstimateRows="1200" LogicalOp="Inner Join" NodeId="0" PhysicalOp="Hash Match">
+              <Warnings NoJoinPredicate="false">
+                <SpillToTempDb SpillLevel="1" SpilledThreadCount="1"/>
+              </Warnings>
+              <Hash>
+                <RelOp EstimateCPU="0.03" EstimateIO="0.25" EstimateRows="40" LogicalOp="Clustered Index Scan"
+                       NodeId="1" PhysicalOp="Clustered Index Scan">
+                  <IndexScan Ordered="false">
+                    <Object Database="[demo]" Schema="[dbo]" Table="[customers]" Index="[PK_customers]"/>
+                  </IndexScan>
+                </RelOp>
+                <RelOp EstimateCPU="0.2" EstimateIO="0.5" EstimateRows="1200" LogicalOp="Clustered Index Scan"
+                       NodeId="2" PhysicalOp="Clustered Index Scan">
+                  <IndexScan Ordered="false">
+                    <Object Database="[demo]" Schema="[dbo]" Table="[orders]" Index="[PK_orders]"/>
+                  </IndexScan>
+                </RelOp>
+              </Hash>
+            </RelOp>
+          </QueryPlan>
+        </StmtSimple>
+      </Statements>
+    </Batch>
+  </BatchSequence>
+</ShowPlanXML>

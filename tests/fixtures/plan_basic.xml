@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-16"?>
+<ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.2" Build="16.0.1000.6">
+  <BatchSequence>
+    <Batch>
+      <Statements>
+        <StmtSimple StatementCompId="1" StatementEstRows="250" StatementId="1" StatementOptmLevel="FULL"
+                    StatementSubTreeCost="1.23456" StatementText="SELECT * FROM dbo.orders" StatementType="SELECT">
+          <QueryPlan CachedPlanSize="24" CompileTime="2" CompileCPU="2" CompileMemory="192">
+            <RelOp AvgRowSize="27" EstimateCPU="0.003" EstimateIO="0.02" EstimateRebinds="0" EstimateRewinds="0"
+                   EstimateRows="250" LogicalOp="Clustered Index Scan" NodeId="0" PhysicalOp="Clustered Index Scan">
+              <IndexScan Ordered="false" ForcedIndex="false">
+                <Object Database="[demo]" Schema="[dbo]" Table="[orders]" Index="[PK_orders]" Alias="[o]" IndexKind="Clustered"/>
+              </IndexScan>
+            </RelOp>
+          </QueryPlan>
+        </StmtSimple>
+      </Statements>
+    </Batch>
+  </BatchSequence>
+</ShowPlanXML>

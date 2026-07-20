@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sql-server-mcp"
-version = "1.0.0"
+version = "2.0.0"
 description = "Read-only MCP server for Microsoft SQL Server"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,9 +12,11 @@ license = { text = "MIT" }
 authors = [{ name = "Harsh Patel", email = "harsh.justgreen@gmail.com" }]
 keywords = ["mcp", "sql-server", "mssql"]
 dependencies = [
-    "mcp>=1.2.0",
+    "mcp>=1.10.0,<2",
+    "anyio>=4.0.0",
     "pyodbc>=5.1.0",
     "python-dotenv>=1.0.0",
+    "sqlglot>=25.0.0",
 ]
 
 [project.optional-dependencies]
